@@ -417,10 +417,8 @@ verifies('client-auth:403-scope-upgrade', async (_args: TestArgs) => {
         await interactiveClient.close();
     }
 
-    // Phase 2: when the upscoped token is still rejected with the same header, the transport stops instead of looping.
-    const refreshAs = createMockAuthorizationServer({
-        tokenResponses: [{ access_token: 'upscoped-access-token', token_type: 'Bearer' }]
-    });
+    // Phase 2: a stored refresh token cannot grant newly requested scope consent, so step-up still redirects.
+    const refreshAs = createMockAuthorizationServer();
     const refreshProvider = new RecordingOAuthClientProvider({
         tokens: { access_token: 'narrow-scope-token', token_type: 'Bearer', refresh_token: 'narrow-refresh-token' },
         clientInformation: { client_id: 'pre-registered-client' }
@@ -443,13 +441,13 @@ verifies('client-auth:403-scope-upgrade', async (_args: TestArgs) => {
     });
 
     try {
-        const connectPromise = refreshClient.connect(refreshTransport);
-        await expect(connectPromise).rejects.toBeInstanceOf(SdkError);
-        await expect(connectPromise).rejects.toThrow(/403 after trying upscoping/);
+        await expect(refreshClient.connect(refreshTransport)).rejects.toThrow(UnauthorizedError);
 
-        expect(refreshAs.tokenCalls).toHaveLength(1);
-        expect(defined(refreshAs.tokenCalls[0], 'token call').body.get('grant_type')).toBe('refresh_token');
-        expect(refreshMcpRequests).toHaveLength(2);
+        expect(refreshProvider.redirectedTo).toHaveLength(1);
+        const upgradeRedirect = defined(refreshProvider.redirectedTo[0], 'authorization redirect URL');
+        expect(upgradeRedirect.searchParams.get('scope')).toBe(UPGRADED_SCOPE);
+        expect(refreshAs.tokenCalls).toHaveLength(0);
+        expect(refreshMcpRequests).toHaveLength(1);
     } finally {
         await refreshClient.close();
     }

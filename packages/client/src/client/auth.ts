@@ -762,7 +762,8 @@ async function authInternal(
     const tokens = await provider.tokens();
 
     // Handle token refresh or new authorization
-    if (tokens?.refresh_token) {
+    // An explicit scope is a step-up authorization request; refresh cannot prompt for new consent.
+    if (tokens?.refresh_token && scope === undefined) {
         try {
             // Attempt to refresh the token
             const newTokens = await refreshAuthorization(authorizationServerUrl, {
