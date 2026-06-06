@@ -8,6 +8,7 @@ import { StdioServerTransport } from '../../src/server/stdio.js';
 let input: Readable;
 let outputBuffer: ReadBuffer;
 let output: Writable;
+let outputText: string;
 
 beforeEach(() => {
     input = new Readable({
@@ -16,9 +17,11 @@ beforeEach(() => {
     });
 
     outputBuffer = new ReadBuffer();
+    outputText = '';
     output = new Writable({
         write(chunk, _encoding, callback) {
             outputBuffer.append(chunk);
+            outputText += chunk.toString();
             callback();
         }
     });
@@ -179,3 +182,73 @@ test('should fire onerror before onclose on stdout error', async () => {
 
     expect(events).toEqual(['error', 'close']);
 });
+
+test('should respond with Invalid Request when the incoming message has a recoverable id', async () => {
+    const server = new StdioServerTransport(input, output);
+    server.onerror = () => {};
+
+    await server.start();
+    input.push('{"id":99,"method":"ping"}\n');
+    await flushEvents();
+
+    expect(JSON.parse(outputText)).toEqual({
+        jsonrpc: '2.0',
+        id: 99,
+        error: {
+            code: -32600,
+            message: 'Invalid Request'
+        }
+    });
+});
+
+test('should respond with null id for invalid batch messages', async () => {
+    const server = new StdioServerTransport(input, output);
+    server.onerror = () => {};
+
+    await server.start();
+    input.push('[{"jsonrpc":"2.0","id":1,"method":"ping"}]\n');
+    await flushEvents();
+
+    expect(JSON.parse(outputText)).toEqual({
+        jsonrpc: '2.0',
+        id: null,
+        error: {
+            code: -32600,
+            message: 'Invalid Request'
+        }
+    });
+});
+
+test('should continue reading valid messages after responding to an invalid request', async () => {
+    const server = new StdioServerTransport(input, output);
+    server.onerror = () => {};
+
+    const validMessage: JSONRPCMessage = {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'ping'
+    };
+    const readMessage = new Promise(resolve => {
+        server.onmessage = message => {
+            resolve(message);
+        };
+    });
+
+    await server.start();
+    input.push('{"id":99,"method":"ping"}\n');
+    input.push(serializeMessage(validMessage));
+
+    expect(await readMessage).toEqual(validMessage);
+    expect(JSON.parse(outputText)).toEqual({
+        jsonrpc: '2.0',
+        id: 99,
+        error: {
+            code: -32600,
+            message: 'Invalid Request'
+        }
+    });
+});
+
+async function flushEvents(): Promise<void> {
+    await new Promise(resolve => setImmediate(resolve));
+}

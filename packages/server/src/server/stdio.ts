@@ -1,7 +1,7 @@
 import type { Readable, Writable } from 'node:stream';
 
-import type { JSONRPCMessage, Transport } from '@modelcontextprotocol/core';
-import { ReadBuffer, serializeMessage } from '@modelcontextprotocol/core';
+import type { JSONRPCMessage, RequestId, Transport } from '@modelcontextprotocol/core';
+import { ProtocolErrorCode, ReadBuffer, serializeMessage } from '@modelcontextprotocol/core';
 import { process } from '@modelcontextprotocol/server/_shims';
 
 /**
@@ -71,9 +71,27 @@ export class StdioServerTransport implements Transport {
 
                 this.onmessage?.(message);
             } catch (error) {
+                void this.sendInvalidRequestResponse(this._readBuffer.lastJsonMessage()).catch(sendError => {
+                    this.onerror?.(sendError);
+                });
                 this.onerror?.(error as Error);
             }
         }
+    }
+
+    private sendInvalidRequestResponse(rawMessage: unknown): Promise<void> {
+        const id = getRecoverableRequestId(rawMessage);
+        const json =
+            JSON.stringify({
+                jsonrpc: '2.0',
+                id,
+                error: {
+                    code: ProtocolErrorCode.InvalidRequest,
+                    message: 'Invalid Request'
+                }
+            }) + '\n';
+
+        return this.writeMessage(json);
     }
 
     async close(): Promise<void> {
@@ -104,9 +122,11 @@ export class StdioServerTransport implements Transport {
         if (this._closed) {
             return Promise.reject(new Error('StdioServerTransport is closed'));
         }
-        return new Promise((resolve, reject) => {
-            const json = serializeMessage(message);
+        return this.writeMessage(serializeMessage(message));
+    }
 
+    private writeMessage(json: string): Promise<void> {
+        return new Promise((resolve, reject) => {
             let settled = false;
             const onError = (error: Error) => {
                 if (settled) return;
@@ -135,4 +155,17 @@ export class StdioServerTransport implements Transport {
             }
         });
     }
+}
+
+function getRecoverableRequestId(rawMessage: unknown): RequestId | null {
+    if (typeof rawMessage !== 'object' || rawMessage === null || Array.isArray(rawMessage)) {
+        return null;
+    }
+
+    const id = (rawMessage as Record<string, unknown>).id;
+    if (typeof id === 'string' || (typeof id === 'number' && Number.isInteger(id))) {
+        return id;
+    }
+
+    return null;
 }
